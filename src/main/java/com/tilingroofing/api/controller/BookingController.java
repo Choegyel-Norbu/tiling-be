@@ -157,6 +157,30 @@ public class BookingController {
     }
 
     /**
+     * Searches bookings by reference number with partial matching.
+     * Returns paginated results for cases where multiple bookings match the search term.
+     */
+    @GetMapping("/search")
+    @Operation(
+            summary = "Search bookings by reference",
+            description = "Searches bookings by reference number with partial matching. Supports pagination."
+    )
+    public ResponseEntity<ApiResponse<PagedResponse<BookingResponse>>> searchBookingsByRef(
+            @Parameter(description = "Booking reference to search for (supports partial matches, e.g., 'TR-123' or '12345')")
+            @RequestParam("ref") String ref,
+            @Parameter(description = "Page number (0-based)")
+            @RequestParam(defaultValue = "0") int page,
+            @Parameter(description = "Page size (max 100)")
+            @RequestParam(defaultValue = "20") int limit
+    ) {
+        // Enforce maximum page size
+        limit = Math.min(limit, 100);
+        
+        PagedResponse<BookingResponse> bookings = bookingService.searchBookingsByRef(ref, page, limit);
+        return ResponseEntity.ok(ApiResponse.success(bookings));
+    }
+
+    /**
      * Deletes a booking by its ID (Admin).
      */
     @DeleteMapping("/{id}")

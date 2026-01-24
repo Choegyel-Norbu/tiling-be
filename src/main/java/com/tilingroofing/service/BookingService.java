@@ -87,4 +87,15 @@ public interface BookingService {
      * @param id The booking ID
      */
     void deleteBooking(Long id);
+
+    /**
+     * Searches bookings by reference number with partial matching.
+     * Supports pagination for cases where multiple bookings match.
+     * 
+     * @param ref The booking reference (supports partial matches)
+     * @param page Page number (0-based)
+     * @param limit Page size
+     * @return PagedResponse with matching bookings
+     */
+    PagedResponse<BookingResponse> searchBookingsByRef(String ref, int page, int limit);
 }

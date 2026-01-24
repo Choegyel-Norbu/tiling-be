@@ -524,5 +524,29 @@ public class BookingServiceImpl implements BookingService {
         bookingRepository.delete(booking);
         log.info("Deleted booking: {}", booking.getBookingRef());
     }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PagedResponse<BookingResponse> searchBookingsByRef(String ref, int page, int limit) {
+        if (ref == null || ref.isBlank()) {
+            throw new BusinessException("INVALID_SEARCH", "Booking reference cannot be empty");
+        }
+
+        Pageable pageable = PageRequest.of(page, limit);
+        Page<Booking> bookingPage = bookingRepository.searchByBookingRef(ref, pageable);
+        List<Booking> bookings = bookingPage.getContent();
+
+        // Initialize files collection for each booking to avoid lazy loading issues
+        bookings.forEach(booking -> {
+            if (booking.getFiles() != null) {
+                booking.getFiles().size(); // Trigger lazy loading
+            }
+        });
+
+        List<BookingResponse> responses = bookingMapper.toBookingResponseList(bookings);
+        log.debug("Found {} booking(s) matching reference: {}", bookingPage.getTotalElements(), ref);
+
+        return PagedResponse.from(bookingPage, responses);
+    }
 }
 

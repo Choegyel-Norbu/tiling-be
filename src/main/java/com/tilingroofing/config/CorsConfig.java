@@ -17,7 +17,7 @@ public class CorsConfig {
 
     // Default allowed origins - can be overridden via CORS_ORIGINS environment variable
     private static final String DEFAULT_ALLOWED_ORIGINS = 
-            "http://localhost:3000,http://localhost:5173,https://tiling-fe.vercel.app";
+            "http://localhost:3000,http://localhost:5173,https://tiling-fe.vercel.app,https://himalayantiling.com";
     
     private static final String DEFAULT_ALLOWED_METHODS = 
             "GET,POST,PUT,PATCH,DELETE,OPTIONS";

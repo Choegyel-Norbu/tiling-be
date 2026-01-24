@@ -100,5 +100,16 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
      */
     @Query("SELECT b FROM Booking b LEFT JOIN FETCH b.user WHERE b.id = :id")
     Optional<Booking> findByIdWithUser(@Param("id") Long id);
+
+    /**
+     * Searches bookings by reference number with partial matching.
+     * Supports pagination and returns results ordered by creation date descending.
+     */
+    @Query("""
+        SELECT b FROM Booking b
+        WHERE LOWER(b.bookingRef) LIKE LOWER(CONCAT('%', :ref, '%'))
+        ORDER BY b.createdAt DESC
+    """)
+    Page<Booking> searchByBookingRef(@Param("ref") String ref, Pageable pageable);
 }
 
