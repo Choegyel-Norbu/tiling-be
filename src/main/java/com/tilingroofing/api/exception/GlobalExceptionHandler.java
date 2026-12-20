@@ -2,6 +2,7 @@ package com.tilingroofing.api.exception;
 
 import com.tilingroofing.api.dto.response.ApiResponse;
 import com.tilingroofing.common.exception.BusinessException;
+import com.tilingroofing.common.exception.ConflictException;
 import com.tilingroofing.common.exception.FileStorageException;
 import com.tilingroofing.common.exception.InvalidFileException;
 import com.tilingroofing.common.exception.ResourceNotFoundException;
@@ -11,6 +12,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
@@ -135,6 +137,20 @@ public class GlobalExceptionHandler {
     /**
      * Handles all other unhandled exceptions.
      */
+    @ExceptionHandler(ConflictException.class)
+    public ResponseEntity<ApiResponse<Void>> handleConflict(ConflictException ex) {
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(ApiResponse.error(ex.getCode(), ex.getMessage()));
+    }
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleAccessDenied(AccessDeniedException ex) {
+        return ResponseEntity
+                .status(HttpStatus.FORBIDDEN)
+                .body(ApiResponse.error("FORBIDDEN", "You do not have permission to perform this action"));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleGenericException(
             Exception ex

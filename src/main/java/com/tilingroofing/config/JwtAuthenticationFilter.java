@@ -1,5 +1,6 @@
 package com.tilingroofing.config;
 
+import com.tilingroofing.domain.repository.UserRepository;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -15,7 +16,8 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * JWT Authentication Filter.
@@ -29,9 +31,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private static final String BEARER_PREFIX = "Bearer ";
 
     private final JwtTokenProvider jwtTokenProvider;
+    private final UserRepository userRepository;
 
-    public JwtAuthenticationFilter(JwtTokenProvider jwtTokenProvider) {
+    public JwtAuthenticationFilter(JwtTokenProvider jwtTokenProvider, UserRepository userRepository) {
         this.jwtTokenProvider = jwtTokenProvider;
+        this.userRepository = userRepository;
     }
 
     @Override
@@ -54,7 +58,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                                 userId, // Principal (user ID as String)
                                 null, // Credentials (not needed)
-                                Collections.singletonList(new SimpleGrantedAuthority("ROLE_USER"))
+                                authoritiesFor(userId)
                         );
                         authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
 
@@ -78,6 +82,19 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private List<SimpleGrantedAuthority> authoritiesFor(String userId) {
+        List<SimpleGrantedAuthority> authorities = new ArrayList<>();
+        authorities.add(new SimpleGrantedAuthority("ROLE_USER"));
+        try {
+            userRepository.findById(Long.valueOf(userId))
+                    .filter(user -> user.getRole() != null && "ADMIN".equals(user.getRole().getName()))
+                    .ifPresent(user -> authorities.add(new SimpleGrantedAuthority("ROLE_ADMIN")));
+        } catch (NumberFormatException e) {
+            log.warn("Token subject is not a numeric user id: {}", userId);
+        }
+        return authorities;
     }
 
     /**

@@ -29,6 +29,8 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
      */
     boolean existsByBookingRef(String bookingRef);
 
+    boolean existsByServiceId(String serviceId);
+
     /**
      * Finds all bookings with optional status filter.
      */

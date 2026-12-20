@@ -16,6 +16,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.thymeleaf.TemplateEngine;
 import org.thymeleaf.context.Context;
 
+import java.io.UnsupportedEncodingException;
+
 /**
  * Implementation of EmailService.
  * Handles sending email notifications using async processing.
@@ -30,19 +32,25 @@ public class EmailServiceImpl implements EmailService {
     private final BookingRepository bookingRepository;
     private final String adminEmail;
     private final String fromEmail;
+    private final String fromName;
+    private final NotificationSettingsService notificationSettings;
 
     public EmailServiceImpl(
             TemplateEngine templateEngine,
             JavaMailSender mailSender,
             BookingRepository bookingRepository,
             @Value("${app.admin.email}") String adminEmail,
-            @Value("${spring.mail.username:noreply@tilingroofing.com.au}") String fromEmail
+            @Value("${spring.mail.username:noreply@tilingroofing.com.au}") String fromEmail,
+            @Value("${app.mail.from-name:}") String fromName,
+            NotificationSettingsService notificationSettings
     ) {
         this.templateEngine = templateEngine;
         this.mailSender = mailSender;
         this.bookingRepository = bookingRepository;
         this.adminEmail = adminEmail;
         this.fromEmail = fromEmail;
+        this.fromName = fromName;
+        this.notificationSettings = notificationSettings;
         log.info("Email service initialized. From: {}, Admin: {}", fromEmail, adminEmail);
     }
 
@@ -51,6 +59,10 @@ public class EmailServiceImpl implements EmailService {
     @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
     public void sendCustomerConfirmation(Booking booking) {
         try {
+            if (!notificationSettings.isEmailEnabled()) {
+                log.info("Email notifications are switched off; skipping sendCustomerConfirmation for booking {}", booking.getBookingRef());
+                return;
+            }
             // Re-fetch booking with user relationship in a new transaction
             Booking bookingWithUser = fetchBookingWithUser(booking.getId());
             if (bookingWithUser == null) {
@@ -68,7 +80,7 @@ public class EmailServiceImpl implements EmailService {
             MimeMessage message = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
 
-            helper.setFrom(fromEmail);
+            setSender(helper);
             helper.setTo(customerEmail);
             helper.setSubject("Booking Confirmation - " + bookingWithUser.getBookingRef());
 
@@ -94,6 +106,10 @@ public class EmailServiceImpl implements EmailService {
     @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
     public void sendAdminNotification(Booking booking) {
         try {
+            if (!notificationSettings.isEmailEnabled()) {
+                log.info("Email notifications are switched off; skipping sendAdminNotification for booking {}", booking.getBookingRef());
+                return;
+            }
             if (adminEmail == null || adminEmail.isBlank()) {
                 log.warn("Cannot send admin notification: admin email is not configured");
                 return;
@@ -109,7 +125,7 @@ public class EmailServiceImpl implements EmailService {
             MimeMessage message = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
 
-            helper.setFrom(fromEmail);
+            setSender(helper);
             helper.setTo(adminEmail);
             helper.setSubject("New Booking Received - " + bookingWithUser.getBookingRef());
 
@@ -134,6 +150,10 @@ public class EmailServiceImpl implements EmailService {
     @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
     public void sendStatusUpdateEmail(Booking booking) {
         try {
+            if (!notificationSettings.isEmailEnabled()) {
+                log.info("Email notifications are switched off; skipping sendStatusUpdateEmail for booking {}", booking.getBookingRef());
+                return;
+            }
             // Re-fetch booking with user relationship in a new transaction
             Booking bookingWithUser = fetchBookingWithUser(booking.getId());
             if (bookingWithUser == null) {
@@ -151,7 +171,7 @@ public class EmailServiceImpl implements EmailService {
             MimeMessage message = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
 
-            helper.setFrom(fromEmail);
+            setSender(helper);
             helper.setTo(customerEmail);
             helper.setSubject("Booking Status Update - " + bookingWithUser.getBookingRef());
 
@@ -177,6 +197,14 @@ public class EmailServiceImpl implements EmailService {
      * This is necessary because the booking passed from the async call may have
      * lazy-loaded relationships that can't be accessed outside the original transaction.
      */
+    private void setSender(MimeMessageHelper helper) throws MessagingException, UnsupportedEncodingException {
+        if (fromName == null || fromName.isBlank()) {
+            helper.setFrom(fromEmail);
+        } else {
+            helper.setFrom(fromEmail, fromName);
+        }
+    }
+
     private Booking fetchBookingWithUser(Long bookingId) {
         return bookingRepository.findByIdWithUser(bookingId).orElse(null);
     }
