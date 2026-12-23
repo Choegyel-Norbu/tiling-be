@@ -149,6 +149,12 @@
             <version>2.2.0</version>
         </dependency>
 
+        <dependency>
+            <groupId>org.sqids</groupId>
+            <artifactId>sqids</artifactId>
+            <version>0.1.0</version>
+        </dependency>
+
         <!-- WebClient for HTTP requests (UploadThing API) -->
         <!-- Exclude Netty server since we're using Tomcat (WebMVC) -->
         <dependency>

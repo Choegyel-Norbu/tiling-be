@@ -1,227 +1,134 @@
 package com.tilingroofing.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tilingroofing.api.dto.response.UploadThingDeleteResponse;
 import com.tilingroofing.api.dto.response.UploadThingUploadResponse;
 import com.tilingroofing.common.exception.FileStorageException;
-import com.tilingroofing.config.UploadThingConfig;
+import com.tilingroofing.config.UploadThingCredentials;
 import com.tilingroofing.domain.repository.BookingFileRepository;
+import com.tilingroofing.util.UploadThingKeyGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.*;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.HexFormat;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * Implementation of UploadThingScriptService.
- * Executes Node.js scripts that use the official UploadThing SDK.
+ * Calls the UploadThing REST API directly, without the Node.js SDK.
  */
 @Service
 public class UploadThingScriptServiceImpl implements UploadThingScriptService {
 
     private static final Logger log = LoggerFactory.getLogger(UploadThingScriptServiceImpl.class);
 
-    private final UploadThingConfig config;
+    private static final String DELETE_ENDPOINT = "https://api.uploadthing.com/v6/deleteFiles";
+    private static final Duration UPLOAD_TIMEOUT = Duration.ofSeconds(60);
+    private static final Duration DELETE_TIMEOUT = Duration.ofSeconds(30);
+    private static final long SIGNED_URL_TTL_MS = 60 * 60 * 1000L;
+
+    private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
+    private final UploadThingCredentials credentials;
     private final BookingFileRepository bookingFileRepository;
 
-    @Value("${uploadthing.script.upload:uploadthing-upload.js}")
-    private String uploadScriptPath;
-
-    @Value("${uploadthing.script.delete:uploadthing-delete.js}")
-    private String deleteScriptPath;
-
-    @Value("${uploadthing.script.timeout:60}")
-    private int scriptTimeoutSeconds;
-
     public UploadThingScriptServiceImpl(
-            UploadThingConfig config, 
+            HttpClient uploadThingHttpClient,
             ObjectMapper objectMapper,
+            UploadThingCredentials uploadThingCredentials,
             BookingFileRepository bookingFileRepository
     ) {
-        this.config = config;
+        this.httpClient = uploadThingHttpClient;
         this.objectMapper = objectMapper;
+        this.credentials = uploadThingCredentials;
         this.bookingFileRepository = bookingFileRepository;
     }
 
     @Override
     public UploadThingUploadResponse uploadFile(MultipartFile file, String field, String fileType) {
-        Path tempFile = null;
+        if (file == null || file.isEmpty()) {
+            throw new FileStorageException("File is required and cannot be empty");
+        }
+
+        if (fileType == null || fileType.isBlank()) {
+            String contentType = file.getContentType();
+            if (contentType != null && contentType.startsWith("image/")) {
+                fileType = "image";
+            } else if (contentType != null && contentType.equals("application/pdf")) {
+                fileType = "pdf";
+            } else {
+                throw new FileStorageException("Unsupported file type. Only images and PDFs are supported");
+            }
+        }
+
+        String fileName = file.getOriginalFilename() == null || file.getOriginalFilename().isBlank()
+                ? "upload." + (fileType.equals("pdf") ? "pdf" : "jpg")
+                : file.getOriginalFilename();
+        String contentType = resolveContentType(file.getContentType(), fileName, fileType);
+
         try {
-            // Validate inputs
-            if (file == null || file.isEmpty()) {
-                throw new FileStorageException("File is required and cannot be empty");
+            byte[] bytes = file.getBytes();
+            String fileKey = UploadThingKeyGenerator.generateKey(
+                    credentials.appId(), UUID.randomUUID().toString().replace("-", ""));
+            String boundary = "----tilingUtBoundary" + System.nanoTime();
+
+            HttpRequest request = HttpRequest.newBuilder(buildSignedIngestUrl(fileKey, fileName, bytes.length, contentType))
+                    .timeout(UPLOAD_TIMEOUT)
+                    .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                    .PUT(HttpRequest.BodyPublishers.ofByteArray(
+                            buildMultipartBody(boundary, fileName, contentType, bytes)))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() / 100 != 2) {
+                log.error("UploadThing ingest returned {}: {}", response.statusCode(), response.body());
+                throw new FileStorageException("Upload failed (HTTP " + response.statusCode() + "): " + response.body());
             }
 
-            // Determine file type if not provided
-            if (fileType == null || fileType.isBlank()) {
-                String contentType = file.getContentType();
-                if (contentType != null && contentType.startsWith("image/")) {
-                    fileType = "image";
-                } else if (contentType != null && contentType.equals("application/pdf")) {
-                    fileType = "pdf";
-                } else {
-                    throw new FileStorageException("Unsupported file type. Only images and PDFs are supported");
-                }
+            JsonNode json = objectMapper.readTree(response.body());
+            String url = json.hasNonNull("ufsUrl") ? json.get("ufsUrl").asText()
+                    : json.hasNonNull("url") ? json.get("url").asText() : null;
+            if (url == null) {
+                throw new FileStorageException("Upload completed but no URL returned: " + response.body());
             }
 
-            // Create temporary file
-            tempFile = Files.createTempFile("uploadthing-", "-" + file.getOriginalFilename());
-            file.transferTo(tempFile.toFile());
+            log.info("Successfully uploaded file via UploadThing: {} -> {}", fileName, url);
 
-            // Build script path (use absolute path from project root)
-            String scriptPath = new File(uploadScriptPath).getAbsolutePath();
-            if (!new File(scriptPath).exists()) {
-                // Try relative to current directory
-                scriptPath = uploadScriptPath;
-            }
-
-            // Execute Node.js script
-            ProcessBuilder processBuilder = new ProcessBuilder(
-                    "node",
-                    scriptPath,
-                    tempFile.toString(),
-                    field,
-                    fileType,
-                    file.getOriginalFilename()
-            );
-
-            // Set environment variables
-            // UPLOADTHING_SECRET is the preferred env var name for the SDK
-            processBuilder.environment().put("UPLOADTHING_SECRET", config.getApiSecret());
-            processBuilder.environment().put("UPLOADTHING_API_SECRET", config.getApiSecret());
-            
-            // Add app ID if available
-            String appId = config.getAppId();
-            if (appId != null && !appId.isBlank()) {
-                processBuilder.environment().put("UPLOADTHING_APP_ID", appId);
-            }
-
-            // Redirect stderr to capture logs
-            processBuilder.redirectErrorStream(false);
-
-            Process process = processBuilder.start();
-
-            // Read stdout (JSON response)
-            StringBuilder stdout = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    stdout.append(line);
-                }
-            }
-
-            // Read stderr (logs) - need to read this in parallel to avoid blocking
-            StringBuilder stderr = new StringBuilder();
-            Thread stderrReader = new Thread(() -> {
-                try (BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(process.getErrorStream()))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        stderr.append(line).append("\n");
-                        // Log debug info from stderr
-                        if (line.contains("UploadThing response:")) {
-                            log.debug("UploadThing SDK response: {}", line);
-                        }
-                    }
-                } catch (IOException e) {
-                    log.warn("Error reading stderr", e);
-                }
-            });
-            stderrReader.start();
-
-            // Wait for process with timeout
-            boolean finished = process.waitFor(scriptTimeoutSeconds, TimeUnit.SECONDS);
-            if (!finished) {
-                process.destroyForcibly();
-                stderrReader.join(1000);
-                throw new FileStorageException("Upload script timed out after " + scriptTimeoutSeconds + " seconds");
-            }
-
-            // Wait for stderr reader to finish
-            stderrReader.join(1000);
-
-            int exitCode = process.exitValue();
-            String stderrOutput = stderr.toString();
-            
-            // Parse JSON response
-            String jsonResponse = stdout.toString();
-            if (jsonResponse.isBlank()) {
-                log.error("Empty stdout response. Exit code: {}. Stderr: {}", exitCode, stderrOutput);
-                throw new FileStorageException("Empty response from upload script. Check logs for details.");
-            }
-
-            log.debug("UploadThing script stdout: {}", jsonResponse);
-            if (!stderrOutput.isBlank()) {
-                log.debug("UploadThing script stderr: {}", stderrOutput);
-            }
-
-            if (exitCode != 0) {
-                log.error("Upload script failed with exit code {}: {}", exitCode, stderrOutput);
-                throw new FileStorageException("Upload failed: " + stderrOutput);
-            }
-
-            UploadThingUploadResponse response;
-            try {
-                response = objectMapper.readValue(jsonResponse, UploadThingUploadResponse.class);
-            } catch (Exception e) {
-                log.error("Failed to parse UploadThing response JSON: {}", jsonResponse, e);
-                throw new FileStorageException("Failed to parse upload response: " + e.getMessage());
-            }
-
-            if (!response.isSuccess()) {
-                throw new FileStorageException(
-                        response.getError() != null ? response.getError() : "Upload failed");
-            }
-
-            // Validate response has required fields
-            if (response.getFileKey() == null || response.getFileKey().isBlank()) {
-                log.error("UploadThing response missing fileKey. Response: {}", jsonResponse);
-                throw new FileStorageException("Upload response missing fileKey field");
-            }
-
-            // If URL is missing, construct it from the file key
-            if (response.getUrl() == null || response.getUrl().isBlank()) {
-                log.warn("UploadThing response missing URL, constructing from fileKey. Response: {}", jsonResponse);
-                // Construct URL: https://utfs.io/f/{fileKey}
-                response.setUrl("https://utfs.io/f/" + response.getFileKey());
-                log.info("Constructed UploadThing URL: {}", response.getUrl());
-            }
-
-            log.info("Successfully uploaded file via UploadThing: {} -> {}", 
-                    file.getOriginalFilename(), response.getUrl());
-
-            return response;
+            return UploadThingUploadResponse.builder()
+                    .success(true)
+                    .message("File uploaded successfully")
+                    .url(url)
+                    .fileKey(fileKey)
+                    .field(field)
+                    .fileName(fileName)
+                    .fileSize((long) bytes.length)
+                    .fileType(fileType)
+                    .build();
 
         } catch (FileStorageException e) {
             throw e;
-        } catch (IOException e) {
-            log.error("IO error during file upload", e);
-            throw new FileStorageException("Failed to process file upload: " + e.getMessage(), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            log.error("Upload process interrupted", e);
             throw new FileStorageException("Upload process was interrupted", e);
         } catch (Exception e) {
             log.error("Unexpected error during file upload", e);
             throw new FileStorageException("Unexpected error during upload: " + e.getMessage(), e);
-        } finally {
-            // Cleanup temporary file
-            if (tempFile != null) {
-                try {
-                    Files.deleteIfExists(tempFile);
-                } catch (IOException e) {
-                    log.warn("Failed to delete temporary file: {}", tempFile, e);
-                }
-            }
         }
     }
 
@@ -232,121 +139,90 @@ public class UploadThingScriptServiceImpl implements UploadThingScriptService {
         }
 
         try {
-            // Build script path
-            String scriptPath = new File(deleteScriptPath).getAbsolutePath();
-            if (!new File(scriptPath).exists()) {
-                scriptPath = deleteScriptPath;
-            }
+            HttpRequest request = HttpRequest.newBuilder(URI.create(DELETE_ENDPOINT))
+                    .timeout(DELETE_TIMEOUT)
+                    .header("Content-Type", "application/json")
+                    .header("x-uploadthing-api-key", credentials.apiKey())
+                    .POST(HttpRequest.BodyPublishers.ofString(
+                            objectMapper.writeValueAsString(Map.of("fileKeys", fileKeys))))
+                    .build();
 
-            // Build command with file keys as arguments
-            List<String> command = new ArrayList<>();
-            command.add("node");
-            command.add(scriptPath);
-            command.addAll(fileKeys);
-
-            ProcessBuilder processBuilder = new ProcessBuilder(command);
-
-            // Set environment variables
-            // UPLOADTHING_SECRET is the preferred env var name for the SDK
-            processBuilder.environment().put("UPLOADTHING_SECRET", config.getApiSecret());
-            processBuilder.environment().put("UPLOADTHING_API_SECRET", config.getApiSecret());
-            processBuilder.environment().put("UPLOADTHING_TOKEN", config.getApiSecret());
-            
-            // Add app ID if available (required when using raw API secret)
-            String appId = config.getAppId();
-            if (appId != null && !appId.isBlank()) {
-                processBuilder.environment().put("UPLOADTHING_APP_ID", appId);
-            }
-
-            processBuilder.redirectErrorStream(false);
-
-            Process process = processBuilder.start();
-
-            // Read stdout
-            StringBuilder stdout = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    stdout.append(line);
-                }
-            }
-
-            // Read stderr
-            StringBuilder stderr = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getErrorStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    stderr.append(line).append("\n");
-                }
-            }
-
-            // Wait for process
-            boolean finished = process.waitFor(scriptTimeoutSeconds, TimeUnit.SECONDS);
-            if (!finished) {
-                process.destroyForcibly();
-                throw new FileStorageException("Delete script timed out after " + scriptTimeoutSeconds + " seconds");
-            }
-
-            int exitCode = process.exitValue();
-            String jsonResponse = stdout.toString();
-            String stderrOutput = stderr.toString();
-
-            // Log for debugging
-            log.debug("Delete script exit code: {}", exitCode);
-            log.debug("Delete script stdout: {}", jsonResponse);
-            if (!stderrOutput.isBlank()) {
-                log.debug("Delete script stderr: {}", stderrOutput);
-            }
-
-            // Parse response (even if exit code is non-zero, check JSON)
-            UploadThingDeleteResponse response;
-            try {
-                response = objectMapper.readValue(jsonResponse, UploadThingDeleteResponse.class);
-            } catch (Exception e) {
-                log.error("Failed to parse delete response. Exit code: {}, stdout: {}, stderr: {}", 
-                        exitCode, jsonResponse, stderrOutput);
-                if (exitCode != 0) {
-                    throw new FileStorageException("Delete failed: " + stderrOutput);
-                }
-                throw new FileStorageException("Failed to parse delete response: " + jsonResponse);
-            }
-            
-            log.debug("Parsed delete response: success={}, deletedFiles={}, error={}", 
-                    response.isSuccess(), response.getDeletedFiles(), response.getError());
-
-            if (!response.isSuccess()) {
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            boolean success = response.statusCode() / 100 == 2
+                    && objectMapper.readTree(response.body()).path("success").asBoolean(false);
+            if (!success) {
+                log.error("UploadThing delete failed (HTTP {}): {}", response.statusCode(), response.body());
                 throw new FileStorageException(
-                        response.getError() != null ? response.getError() : "Delete failed");
+                        "Failed to delete files (HTTP " + response.statusCode() + "): " + response.body());
             }
 
-            // Only delete database records for files that were actually deleted from UploadThing
-            List<String> deletedFromUploadThing = response.getDeletedFiles();
-            if (deletedFromUploadThing != null && !deletedFromUploadThing.isEmpty()) {
-                deleteDatabaseRecords(deletedFromUploadThing);
-                log.info("Successfully deleted {} file(s) via UploadThing and removed database records", 
-                        deletedFromUploadThing.size());
-            } else {
-                log.warn("UploadThing returned success but no deleted files list. File keys: {}", fileKeys);
-                // Still try to delete from database as the files might have been deleted
-                deleteDatabaseRecords(fileKeys);
-            }
+            deleteDatabaseRecords(fileKeys);
+            log.info("Successfully deleted {} file(s) via UploadThing and removed database records", fileKeys.size());
 
-            return response;
+            return UploadThingDeleteResponse.builder()
+                    .success(true)
+                    .message("Successfully deleted " + fileKeys.size() + " file(s)")
+                    .deletedFiles(fileKeys)
+                    .build();
 
         } catch (FileStorageException e) {
             throw e;
-        } catch (IOException e) {
-            log.error("IO error during file deletion", e);
-            throw new FileStorageException("Failed to process file deletion: " + e.getMessage(), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            log.error("Delete process interrupted", e);
             throw new FileStorageException("Delete process was interrupted", e);
         } catch (Exception e) {
             log.error("Unexpected error during file deletion", e);
             throw new FileStorageException("Unexpected error during deletion: " + e.getMessage(), e);
+        }
+    }
+
+    private URI buildSignedIngestUrl(String fileKey, String fileName, int fileSize, String contentType) {
+        String query = "expires=" + encode(String.valueOf(System.currentTimeMillis() + SIGNED_URL_TTL_MS))
+                + "&x-ut-identifier=" + encode(credentials.appId())
+                + "&x-ut-file-name=" + encode(fileName)
+                + "&x-ut-file-size=" + encode(String.valueOf(fileSize))
+                + "&x-ut-file-type=" + encode(contentType);
+        String unsignedUrl = "https://" + credentials.region() + ".ingest.uploadthing.com/" + fileKey + "?" + query;
+        String signature = "hmac-sha256=" + hmacSha256Hex(unsignedUrl, credentials.apiKey());
+        return URI.create(unsignedUrl + "&signature=" + encode(signature));
+    }
+
+    private static byte[] buildMultipartBody(String boundary, String fileName, String contentType, byte[] content)
+            throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(("--" + boundary + "\r\n"
+                + "Content-Disposition: form-data; name=\"file\"; filename=\"" + fileName + "\"\r\n"
+                + "Content-Type: " + contentType + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        out.write(content);
+        out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        return out.toByteArray();
+    }
+
+    private static String resolveContentType(String provided, String fileName, String fileType) {
+        if (provided != null && !provided.isBlank() && !provided.equals("application/octet-stream")) {
+            return provided;
+        }
+        if (fileType.equals("pdf")) {
+            return "application/pdf";
+        }
+        String lower = fileName.toLowerCase();
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".webp")) return "image/webp";
+        return "image/jpeg";
+    }
+
+    private static String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    private static String hmacSha256Hex(String data, String key) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new FileStorageException("Failed to sign UploadThing request: " + e.getMessage());
         }
     }
 

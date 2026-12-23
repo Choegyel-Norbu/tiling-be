@@ -7,13 +7,13 @@ import org.springframework.web.multipart.MultipartFile;
 import java.util.List;
 
 /**
- * Service interface for UploadThing file operations using Node.js scripts.
+ * Service interface for UploadThing file operations using the UploadThing REST API.
  * Defines the contract for UploadThing operations.
  */
 public interface UploadThingScriptService {
 
     /**
-     * Uploads a file using Node.js script.
+     * Uploads a file to UploadThing.
      *
      * @param file The multipart file to upload
      * @param field Field identifier (e.g., "photos", "license")
@@ -23,7 +23,7 @@ public interface UploadThingScriptService {
     UploadThingUploadResponse uploadFile(MultipartFile file, String field, String fileType);
 
     /**
-     * Deletes files using Node.js script.
+     * Deletes files from UploadThing.
      *
      * @param fileKeys List of file keys to delete
      * @return UploadThingDeleteResponse with deletion results
