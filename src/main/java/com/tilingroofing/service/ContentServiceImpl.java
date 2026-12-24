@@ -2,12 +2,15 @@ package com.tilingroofing.service;
 
 import com.tilingroofing.api.dto.request.GalleryItemRequest;
 import com.tilingroofing.api.dto.request.TeamMemberRequest;
+import com.tilingroofing.api.dto.request.ReviewSubmissionRequest;
+import com.tilingroofing.api.dto.request.ContentUrls;
 import com.tilingroofing.api.dto.request.TestimonialRequest;
 import com.tilingroofing.api.dto.response.GalleryItemResponse;
 import com.tilingroofing.api.dto.response.TeamMemberResponse;
 import com.tilingroofing.api.dto.response.TestimonialResponse;
 import com.tilingroofing.api.dto.response.UploadThingUploadResponse;
 import com.tilingroofing.common.exception.BusinessException;
+import com.tilingroofing.common.exception.ConflictException;
 import com.tilingroofing.common.exception.FileStorageException;
 import com.tilingroofing.common.exception.InvalidFileException;
 import com.tilingroofing.common.exception.ResourceNotFoundException;
@@ -15,10 +18,12 @@ import com.tilingroofing.domain.entity.GalleryItem;
 import com.tilingroofing.domain.entity.SiteSetting;
 import com.tilingroofing.domain.entity.TeamMember;
 import com.tilingroofing.domain.entity.Testimonial;
+import com.tilingroofing.domain.entity.User;
 import com.tilingroofing.domain.repository.GalleryItemRepository;
 import com.tilingroofing.domain.repository.SiteSettingRepository;
 import com.tilingroofing.domain.repository.TeamMemberRepository;
 import com.tilingroofing.domain.repository.TestimonialRepository;
+import com.tilingroofing.domain.repository.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -34,9 +39,9 @@ public class ContentServiceImpl implements ContentService {
     static final List<String> SETTING_KEYS = List.of(
             "phone", "email", "address", "licence_number", "abn",
             "hours_weekdays", "hours_saturday", "hours_sunday",
-            "facebook_url", "instagram_url");
+            "facebook_url", "instagram_url", "tiktok_url", "youtube_url");
 
-    private static final Set<String> LINK_SETTING_KEYS = Set.of("facebook_url", "instagram_url");
+    private static final Set<String> LINK_SETTING_KEYS = Set.of("facebook_url", "instagram_url", "tiktok_url", "youtube_url");
     private static final int MAX_SETTING_LENGTH = 500;
     private static final long MAX_UPLOAD_BYTES = 50L * 1024 * 1024;
     private static final Set<String> ALLOWED_UPLOAD_TYPES = Set.of(
@@ -49,6 +54,7 @@ public class ContentServiceImpl implements ContentService {
     private final SiteSettingRepository siteSettingRepository;
     private final UploadThingScriptService uploadThingScriptService;
     private final CatalogService catalogService;
+    private final UserRepository userRepository;
 
     public ContentServiceImpl(
             GalleryItemRepository galleryItemRepository,
@@ -56,7 +62,8 @@ public class ContentServiceImpl implements ContentService {
             TestimonialRepository testimonialRepository,
             SiteSettingRepository siteSettingRepository,
             UploadThingScriptService uploadThingScriptService,
-            CatalogService catalogService
+            CatalogService catalogService,
+            UserRepository userRepository
     ) {
         this.galleryItemRepository = galleryItemRepository;
         this.teamMemberRepository = teamMemberRepository;
@@ -64,6 +71,7 @@ public class ContentServiceImpl implements ContentService {
         this.siteSettingRepository = siteSettingRepository;
         this.uploadThingScriptService = uploadThingScriptService;
         this.catalogService = catalogService;
+        this.userRepository = userRepository;
     }
 
     @Override
@@ -155,10 +163,10 @@ public class ContentServiceImpl implements ContentService {
 
     @Override
     @Transactional
-    public TestimonialResponse updateTestimonial(Long id, TestimonialRequest request) {
+    public TestimonialResponse setTestimonialPublished(Long id, boolean published) {
         Testimonial testimonial = testimonialRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Testimonial", "id", id));
-        applyTestimonial(testimonial, request);
+        testimonial.setPublished(published);
         return TestimonialResponse.from(testimonialRepository.save(testimonial));
     }
 
@@ -169,6 +177,54 @@ public class ContentServiceImpl implements ContentService {
             throw new ResourceNotFoundException("Testimonial", "id", id);
         }
         testimonialRepository.deleteById(id);
+    }
+
+    @Override
+    @Transactional
+    public void submitReview(ReviewSubmissionRequest request, Long userId) {
+        if (testimonialRepository.existsByUserId(userId)) {
+            throw new ConflictException("REVIEW_EXISTS", "You have already left a review. You can edit it instead.");
+        }
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
+        int nextOrder = testimonialRepository.findTopByOrderByDisplayOrderDesc()
+                .map(last -> last.getDisplayOrder() + 1)
+                .orElse(0);
+        Testimonial testimonial = Testimonial.builder()
+                .user(user)
+                .displayOrder(nextOrder)
+                .build();
+        applyReview(testimonial, request, user);
+        testimonialRepository.save(testimonial);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TestimonialResponse getMyReview(Long userId) {
+        return testimonialRepository.findByUserId(userId).map(TestimonialResponse::from).orElse(null);
+    }
+
+    @Override
+    @Transactional
+    public TestimonialResponse updateMyReview(ReviewSubmissionRequest request, Long userId) {
+        Testimonial testimonial = testimonialRepository.findByUserId(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Review", "userId", userId));
+        applyReview(testimonial, request, testimonial.getUser());
+        return TestimonialResponse.from(testimonialRepository.save(testimonial));
+    }
+
+    private void applyReview(Testimonial testimonial, ReviewSubmissionRequest request, User user) {
+        testimonial.setAuthorName(request.authorName().trim());
+        testimonial.setLocation(blankToNull(request.location()));
+        testimonial.setQuote(request.quote().trim());
+        testimonial.setRating(request.rating());
+        testimonial.setPhotoUrl(googlePhotoOf(user));
+        testimonial.setPublished(false);
+    }
+
+    private static String googlePhotoOf(User user) {
+        String picture = blankToNull(user.getPicture());
+        return picture != null && picture.matches(ContentUrls.PATTERN) ? picture : null;
     }
 
     @Override

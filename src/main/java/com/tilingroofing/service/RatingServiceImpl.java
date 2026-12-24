@@ -43,6 +43,7 @@ public class RatingServiceImpl implements RatingService {
     public RatingResponse createRating(Long bookingId, CreateRatingRequest request, Long userId) {
         // Validate booking exists
         Booking booking = bookingRepository.findById(bookingId)
+                .filter(found -> found.getUser().getId().equals(userId))
                 .orElseThrow(() -> new ResourceNotFoundException("Booking", "id", bookingId));
 
         // Check if rating already exists for this booking
@@ -84,8 +85,9 @@ public class RatingServiceImpl implements RatingService {
 
     @Override
     @Transactional
-    public RatingResponse updateRating(Long id, UpdateRatingRequest request) {
+    public RatingResponse updateRating(Long id, UpdateRatingRequest request, Long userId) {
         Rating rating = ratingRepository.findById(id)
+                .filter(found -> found.getBooking().getUser().getId().equals(userId))
                 .orElseThrow(() -> new ResourceNotFoundException("Rating", "id", id));
 
         // Update fields only if provided (partial update)
@@ -93,7 +95,7 @@ public class RatingServiceImpl implements RatingService {
             rating.setRating(request.getRating());
         }
         if (request.getComment() != null) {
-            rating.setComment(request.getComment());
+            rating.setComment(request.getComment().isBlank() ? null : request.getComment().trim());
         }
 
         rating = ratingRepository.save(rating);

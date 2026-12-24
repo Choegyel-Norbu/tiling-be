@@ -24,6 +24,9 @@ public interface BookingMapper {
     @Mapping(target = "timeSlot", expression = "java(booking.getTimeSlot().getValue())")
     @Mapping(target = "files", source = "files")
     @Mapping(target = "user", source = "user", qualifiedByName = "userToUserInfo")
+    @Mapping(target = "ratingId", source = "rating.id")
+    @Mapping(target = "rating", source = "rating.rating")
+    @Mapping(target = "ratingComment", source = "rating.comment")
     BookingResponse toBookingResponse(Booking booking);
 
 

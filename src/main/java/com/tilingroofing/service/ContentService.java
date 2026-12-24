@@ -2,6 +2,7 @@ package com.tilingroofing.service;
 
 import com.tilingroofing.api.dto.request.GalleryItemRequest;
 import com.tilingroofing.api.dto.request.TeamMemberRequest;
+import com.tilingroofing.api.dto.request.ReviewSubmissionRequest;
 import com.tilingroofing.api.dto.request.TestimonialRequest;
 import com.tilingroofing.api.dto.response.GalleryItemResponse;
 import com.tilingroofing.api.dto.response.TeamMemberResponse;
@@ -33,9 +34,15 @@ public interface ContentService {
 
     TestimonialResponse createTestimonial(TestimonialRequest request);
 
-    TestimonialResponse updateTestimonial(Long id, TestimonialRequest request);
+    TestimonialResponse setTestimonialPublished(Long id, boolean published);
 
     void deleteTestimonial(Long id);
+
+    void submitReview(ReviewSubmissionRequest request, Long userId);
+
+    TestimonialResponse getMyReview(Long userId);
+
+    TestimonialResponse updateMyReview(ReviewSubmissionRequest request, Long userId);
 
     Map<String, String> getSettings();
 

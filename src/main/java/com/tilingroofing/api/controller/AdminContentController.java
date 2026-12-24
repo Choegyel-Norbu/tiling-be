@@ -5,6 +5,7 @@ import com.tilingroofing.api.dto.request.GalleryItemRequest;
 import com.tilingroofing.api.dto.request.ServiceOfferingRequest;
 import com.tilingroofing.api.dto.request.TeamMemberRequest;
 import com.tilingroofing.api.dto.request.TestimonialRequest;
+import com.tilingroofing.api.dto.request.TestimonialVisibilityRequest;
 import com.tilingroofing.api.dto.response.ApiResponse;
 import com.tilingroofing.api.dto.response.GalleryCategoryResponse;
 import com.tilingroofing.api.dto.response.GalleryItemResponse;
@@ -93,10 +94,10 @@ public class AdminContentController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(contentService.createTestimonial(request)));
     }
 
-    @PutMapping("/testimonials/{id}")
-    public ResponseEntity<ApiResponse<TestimonialResponse>> updateTestimonial(
-            @PathVariable Long id, @Valid @RequestBody TestimonialRequest request) {
-        return ResponseEntity.ok(ApiResponse.success(contentService.updateTestimonial(id, request)));
+    @PatchMapping("/testimonials/{id}/published")
+    public ResponseEntity<ApiResponse<TestimonialResponse>> setTestimonialPublished(
+            @PathVariable Long id, @Valid @RequestBody TestimonialVisibilityRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(contentService.setTestimonialPublished(id, request.published())));
     }
 
     @DeleteMapping("/testimonials/{id}")

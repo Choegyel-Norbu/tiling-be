@@ -33,6 +33,9 @@ public class BookingResponse {
     private UserInfo user;
     private String customerPhone;
     private List<FileResponse> files;
+    private Long ratingId;
+    private Integer rating;
+    private String ratingComment;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

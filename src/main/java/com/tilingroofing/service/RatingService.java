@@ -41,9 +41,10 @@ public interface RatingService {
      * 
      * @param id The rating ID
      * @param request The update request with optional fields
+     * @param userId The ID of the user editing the rating
      * @return RatingResponse with the updated rating
      */
-    RatingResponse updateRating(Long id, UpdateRatingRequest request);
+    RatingResponse updateRating(Long id, UpdateRatingRequest request, Long userId);
 
     /**
      * Deletes a rating.

@@ -98,9 +98,10 @@ public class RatingController {
     public ResponseEntity<ApiResponse<RatingResponse>> updateRating(
             @Parameter(description = "Rating ID")
             @PathVariable Long id,
-            @Valid @RequestBody UpdateRatingRequest request
+            @Valid @RequestBody UpdateRatingRequest request,
+            Authentication authentication
     ) {
-        RatingResponse rating = ratingService.updateRating(id, request);
+        RatingResponse rating = ratingService.updateRating(id, request, Long.parseLong(authentication.getName()));
         return ResponseEntity.ok(ApiResponse.success(rating, "Rating updated successfully"));
     }
 

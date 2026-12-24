@@ -178,6 +178,205 @@ class ContentControllerIntegrationTest {
     }
 
     @Nested
+    class ClientReviewSubmission {
+
+        @Test
+        void anonymousVisitorMustSignInToSubmitAndNothingIsSaved() throws Exception {
+            long before = testimonialRepository.count();
+
+            mockMvc.perform(post("/api/content/reviews").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Ann\",\"quote\":\"Great\",\"rating\":5}"))
+                    .andExpect(status().isForbidden());
+
+            assertThat(testimonialRepository.count()).isEqualTo(before);
+        }
+
+        @Test
+        void signedInClientSubmitsReviewThatStaysHiddenUntilAdminPublishesIt() throws Exception {
+            User client = saveUser("karma@test.local", "USER");
+            client.setPicture("https://lh3.googleusercontent.com/a/karma-photo");
+            String clientToken = tokenFor(userRepository.save(client));
+
+            mockMvc.perform(as(clientToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"  Karma W. \",\"location\":\"\",\"quote\":\" Lovely bathroom \",\"rating\":4}"))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.data").doesNotExist());
+
+            Testimonial saved = testimonialRepository.findAll().stream()
+                    .filter(t -> "Karma W.".equals(t.getAuthorName())).findFirst().orElseThrow();
+            assertThat(saved.getPublished()).isFalse();
+            assertThat(saved.getQuote()).isEqualTo("Lovely bathroom");
+            assertThat(saved.getLocation()).isNull();
+            assertThat(saved.getRating()).isEqualTo(4);
+            assertThat(saved.getDisplayOrder()).isEqualTo(21);
+            assertThat(saved.getPhotoUrl()).isEqualTo("https://lh3.googleusercontent.com/a/karma-photo");
+
+            mockMvc.perform(get("/api/content/testimonials"))
+                    .andExpect(jsonPath("$.data[*].authorName", not(hasItem("Karma W."))));
+            mockMvc.perform(as(adminToken, get("/api/admin/content/testimonials")))
+                    .andExpect(jsonPath("$.data[*].authorName", hasItem("Karma W.")))
+                    .andExpect(jsonPath("$.data[*].photoUrl", hasItem("https://lh3.googleusercontent.com/a/karma-photo")));
+        }
+
+        @Test
+        void clientCannotPublishOwnReviewOrSetItsPosition() throws Exception {
+            mockMvc.perform(as(userToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Pushy Pete\",\"quote\":\"Great\",\"rating\":5,\"published\":true,\"displayOrder\":0,\"photoUrl\":\"https://evil.example/x.png\"}"))
+                    .andExpect(status().isCreated());
+
+            Testimonial saved = testimonialRepository.findAll().stream()
+                    .filter(t -> "Pushy Pete".equals(t.getAuthorName())).findFirst().orElseThrow();
+            assertThat(saved.getPublished()).isFalse();
+            assertThat(saved.getDisplayOrder()).isNotZero();
+            assertThat(saved.getPhotoUrl()).isNull();
+        }
+
+        @Test
+        void invalidReviewIsRejectedAndNothingIsSaved() throws Exception {
+            long before = testimonialRepository.count();
+
+            mockMvc.perform(as(userToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Ann\",\"quote\":\"Great\",\"rating\":0}"))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(as(userToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Ann\",\"quote\":\"Great\",\"rating\":6}"))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(as(userToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"  \",\"quote\":\"Great\",\"rating\":5}"))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(as(userToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Ann\",\"quote\":\"" + "x".repeat(1001) + "\",\"rating\":5}"))
+                    .andExpect(status().isBadRequest());
+
+            assertThat(testimonialRepository.count()).isEqualTo(before);
+        }
+
+        private static final String REVIEW = "{\"authorName\":\"Tashi\",\"location\":\"Perth\",\"quote\":\"Solid work\",\"rating\":4}";
+
+        private Testimonial reviewOf(String authorName) {
+            return testimonialRepository.findAll().stream()
+                    .filter(t -> authorName.equals(t.getAuthorName())).findFirst().orElseThrow();
+        }
+
+        @Test
+        void secondReviewFromSameAccountIsRejectedAndFirstIsKept() throws Exception {
+            mockMvc.perform(as(userToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON).content(REVIEW))
+                    .andExpect(status().isCreated());
+            long after = testimonialRepository.count();
+
+            mockMvc.perform(as(userToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Tashi again\",\"quote\":\"Second\",\"rating\":1}"))
+                    .andExpect(status().isConflict());
+
+            assertThat(testimonialRepository.count()).isEqualTo(after);
+            assertThat(reviewOf("Tashi").getQuote()).isEqualTo("Solid work");
+        }
+
+        @Test
+        void clientLoadsTheirOwnReview() throws Exception {
+            mockMvc.perform(as(userToken, get("/api/content/reviews/mine")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data").doesNotExist());
+
+            mockMvc.perform(as(userToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON).content(REVIEW))
+                    .andExpect(status().isCreated());
+
+            mockMvc.perform(as(userToken, get("/api/content/reviews/mine")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.authorName").value("Tashi"))
+                    .andExpect(jsonPath("$.data.location").value("Perth"))
+                    .andExpect(jsonPath("$.data.quote").value("Solid work"))
+                    .andExpect(jsonPath("$.data.rating").value(4))
+                    .andExpect(jsonPath("$.data.published").value(false));
+        }
+
+        @Test
+        void clientDoesNotSeeSomeoneElsesReviewAsTheirs() throws Exception {
+            mockMvc.perform(as(userToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON).content(REVIEW))
+                    .andExpect(status().isCreated());
+            String otherToken = tokenFor(saveUser("other@test.local", "USER"));
+
+            mockMvc.perform(as(otherToken, get("/api/content/reviews/mine")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data").doesNotExist());
+            mockMvc.perform(as(otherToken, put("/api/content/reviews/mine")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Hijack\",\"quote\":\"Bad\",\"rating\":1}"))
+                    .andExpect(status().isNotFound());
+
+            assertThat(reviewOf("Tashi").getQuote()).isEqualTo("Solid work");
+        }
+
+        @Test
+        void clientEditsTheirReviewAndItGoesBackForApproval() throws Exception {
+            mockMvc.perform(as(userToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON).content(REVIEW))
+                    .andExpect(status().isCreated());
+            Testimonial review = reviewOf("Tashi");
+            review.setPublished(true);
+            testimonialRepository.save(review);
+            long count = testimonialRepository.count();
+
+            mockMvc.perform(as(userToken, put("/api/content/reviews/mine")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Tashi D.\",\"location\":\"\",\"quote\":\" Even better now \",\"rating\":5,\"published\":true}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.quote").value("Even better now"))
+                    .andExpect(jsonPath("$.data.published").value(false));
+
+            Testimonial edited = testimonialRepository.findById(review.getId()).orElseThrow();
+            assertThat(edited.getAuthorName()).isEqualTo("Tashi D.");
+            assertThat(edited.getLocation()).isNull();
+            assertThat(edited.getRating()).isEqualTo(5);
+            assertThat(edited.getPublished()).isFalse();
+            assertThat(testimonialRepository.count()).isEqualTo(count);
+            mockMvc.perform(get("/api/content/testimonials"))
+                    .andExpect(jsonPath("$.data[*].authorName", not(hasItem("Tashi D."))));
+        }
+
+        @Test
+        void invalidEditIsRejectedAndReviewIsUnchanged() throws Exception {
+            mockMvc.perform(as(userToken, post("/api/content/reviews")).contentType(MediaType.APPLICATION_JSON).content(REVIEW))
+                    .andExpect(status().isCreated());
+
+            mockMvc.perform(as(userToken, put("/api/content/reviews/mine")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Tashi\",\"quote\":\"Solid work\",\"rating\":9}"))
+                    .andExpect(status().isBadRequest());
+
+            assertThat(reviewOf("Tashi").getRating()).isEqualTo(4);
+        }
+
+        @Test
+        void editingWithoutAReviewIsNotFoundAndNothingIsCreated() throws Exception {
+            long before = testimonialRepository.count();
+
+            mockMvc.perform(as(userToken, put("/api/content/reviews/mine")).contentType(MediaType.APPLICATION_JSON).content(REVIEW))
+                    .andExpect(status().isNotFound());
+
+            assertThat(testimonialRepository.count()).isEqualTo(before);
+        }
+
+        @Test
+        void anonymousVisitorCannotLoadOrEditAReview() throws Exception {
+            mockMvc.perform(get("/api/content/reviews/mine"))
+                    .andExpect(status().isForbidden());
+            mockMvc.perform(put("/api/content/reviews/mine").contentType(MediaType.APPLICATION_JSON).content(REVIEW))
+                    .andExpect(status().isForbidden());
+        }
+
+        @Test
+        void publicReviewLinkDoesNotOpenOtherContentWrites() throws Exception {
+            long before = testimonialRepository.count();
+
+            mockMvc.perform(post("/api/content/testimonials").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Ann\",\"quote\":\"Great\",\"rating\":5,\"displayOrder\":0,\"published\":true}"))
+                    .andExpect(status().is4xxClientError());
+            mockMvc.perform(put("/api/content/reviews").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Ann\",\"quote\":\"Great\",\"rating\":5}"))
+                    .andExpect(status().is4xxClientError());
+
+            assertThat(testimonialRepository.count()).isEqualTo(before);
+        }
+    }
+
+    @Nested
     class AdminAccess {
 
         @Test
@@ -299,6 +498,75 @@ class ContentControllerIntegrationTest {
             assertThat(testimonialRepository.count()).isEqualTo(before);
         }
 
+        private Testimonial clientReview() {
+            return testimonialRepository.save(Testimonial.builder()
+                    .authorName("Client Kim").location("Perth").quote("Original words").rating(4)
+                    .displayOrder(30).published(false).build());
+        }
+
+        @Test
+        void adminPublishesAndHidesAReviewWithoutChangingItsWords() throws Exception {
+            Testimonial review = clientReview();
+
+            mockMvc.perform(as(adminToken, patch("/api/admin/content/testimonials/" + review.getId() + "/published"))
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"published\":true}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.published").value(true))
+                    .andExpect(jsonPath("$.data.quote").value("Original words"));
+            mockMvc.perform(get("/api/content/testimonials"))
+                    .andExpect(jsonPath("$.data[*].authorName", hasItem("Client Kim")));
+
+            mockMvc.perform(as(adminToken, patch("/api/admin/content/testimonials/" + review.getId() + "/published"))
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"published\":false}"))
+                    .andExpect(status().isOk());
+            mockMvc.perform(get("/api/content/testimonials"))
+                    .andExpect(jsonPath("$.data[*].authorName", not(hasItem("Client Kim"))));
+
+            Testimonial saved = testimonialRepository.findById(review.getId()).orElseThrow();
+            assertThat(saved.getQuote()).isEqualTo("Original words");
+            assertThat(saved.getRating()).isEqualTo(4);
+        }
+
+        @Test
+        void adminCannotEditTheWordsOfAReview() throws Exception {
+            Testimonial review = clientReview();
+
+            mockMvc.perform(as(adminToken, put("/api/admin/content/testimonials/" + review.getId()))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"authorName\":\"Client Kim\",\"quote\":\"Rewritten by admin\",\"rating\":5,\"displayOrder\":30,\"published\":true}"))
+                    .andExpect(status().isMethodNotAllowed());
+
+            Testimonial saved = testimonialRepository.findById(review.getId()).orElseThrow();
+            assertThat(saved.getQuote()).isEqualTo("Original words");
+            assertThat(saved.getRating()).isEqualTo(4);
+            assertThat(saved.getPublished()).isFalse();
+        }
+
+        @Test
+        void customerCannotPublishAReview() throws Exception {
+            Testimonial review = clientReview();
+
+            mockMvc.perform(as(userToken, patch("/api/admin/content/testimonials/" + review.getId() + "/published"))
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"published\":true}"))
+                    .andExpect(status().isForbidden());
+
+            assertThat(testimonialRepository.findById(review.getId()).orElseThrow().getPublished()).isFalse();
+        }
+
+        @Test
+        void publishWithoutAValueOrForUnknownReviewIsRejected() throws Exception {
+            Testimonial review = clientReview();
+
+            mockMvc.perform(as(adminToken, patch("/api/admin/content/testimonials/" + review.getId() + "/published"))
+                            .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(as(adminToken, patch("/api/admin/content/testimonials/999999/published"))
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"published\":true}"))
+                    .andExpect(status().isNotFound());
+
+            assertThat(testimonialRepository.findById(review.getId()).orElseThrow().getPublished()).isFalse();
+        }
+
         @Test
         void adminCreatesTestimonialWithoutPhoto() throws Exception {
             mockMvc.perform(as(adminToken, post("/api/admin/content/testimonials"))
@@ -336,6 +604,37 @@ class ContentControllerIntegrationTest {
 
             assertThat(siteSettingRepository.findById("phone").orElseThrow().getValue()).isEqualTo("0451 270 951");
             assertThat(siteSettingRepository.existsById("secret_key")).isFalse();
+        }
+
+        @Test
+        void adminAddsTikTokAndYouTubeLinksAndVisitorsSeeThem() throws Exception {
+            mockMvc.perform(get("/api/content/settings"))
+                    .andExpect(jsonPath("$.data.tiktok_url").value(""))
+                    .andExpect(jsonPath("$.data.youtube_url").value(""));
+
+            mockMvc.perform(as(adminToken, put("/api/admin/content/settings"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"tiktok_url\":\" https://www.tiktok.com/@foskong \",\"youtube_url\":\"https://www.youtube.com/@foskong\"}"))
+                    .andExpect(status().isOk());
+
+            mockMvc.perform(get("/api/content/settings"))
+                    .andExpect(jsonPath("$.data.tiktok_url").value("https://www.tiktok.com/@foskong"))
+                    .andExpect(jsonPath("$.data.youtube_url").value("https://www.youtube.com/@foskong"));
+        }
+
+        @Test
+        void tikTokAndYouTubeLinksMustBeHttps() throws Exception {
+            mockMvc.perform(as(adminToken, put("/api/admin/content/settings"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"tiktok_url\":\"javascript:alert(1)\"}"))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(as(adminToken, put("/api/admin/content/settings"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"youtube_url\":\"http://youtube.com/foskong\"}"))
+                    .andExpect(status().isBadRequest());
+
+            assertThat(siteSettingRepository.existsById("tiktok_url")).isFalse();
+            assertThat(siteSettingRepository.existsById("youtube_url")).isFalse();
         }
 
         @Test

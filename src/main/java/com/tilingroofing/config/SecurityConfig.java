@@ -61,6 +61,7 @@ public class SecurityConfig {
                                 "/actuator/health"
                         ).permitAll()
                         
+                        .requestMatchers(HttpMethod.GET, "/api/content/reviews/mine").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/content/**").permitAll()
 
                         // UploadThing endpoints require authentication
